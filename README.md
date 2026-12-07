@@ -1,4 +1,4 @@
-# CXXX - CloudStream Extensions Repository
+# adult - CloudStream Extensions Repository
 
 An extensions repository for [CloudStream 3](https://github.com/recloudstream/cloudstream).
 
@@ -13,12 +13,12 @@ Bypasses all ISP blocks (Jio, Airtel, Vi, etc.) without requiring a VPN:
 2. Go to **Settings** ⚙️ → **Extensions**.
 3. Tap **Add Repository**.
 4. Enter:
-   - **Repository Name:** `CXXX`
+   - **Repository Name:** `adult`
    - **Repository URL:**
      ```text
-     https://cdn.jsdelivr.net/gh/deep12323/CXXX@builds/repo.json
+     https://cdn.jsdelivr.net/gh/deep12323/adult@builds/repo.json
      ```
-     *(Alternative manifest URL: `https://cdn.jsdelivr.net/gh/deep12323/CXXX@builds/CXXX.json`)*
+     *(Alternative manifest URL: `https://cdn.jsdelivr.net/gh/deep12323/adult@builds/adult.json`)*
 5. Tap **Download**.
 
 ---
@@ -28,7 +28,7 @@ Bypasses all ISP blocks (Jio, Airtel, Vi, etc.) without requiring a VPN:
 
 - **Repository URL:**
   ```text
-  https://raw.githubusercontent.com/deep12323/CXXX/builds/repo.json
+  https://raw.githubusercontent.com/deep12323/adult/builds/repo.json
   ```
 
 ---
@@ -40,7 +40,7 @@ Bypasses all ISP blocks (Jio, Airtel, Vi, etc.) without requiring a VPN:
 ---
 
 ## ⚠️ Important: Enable NSFW Content
-Because CXXX hosts adult extensions, CloudStream will hide the extensions until NSFW is enabled:
+Because this repository hosts adult extensions, CloudStream will hide the extensions until NSFW is enabled:
 1. Go to **Settings** ⚙️ → **Providers** (or **Preferred media**).
 2. Toggle **ON** `NSFW`.
 3. Toggle **ON** `Enable NSFW on supported Extensions`.

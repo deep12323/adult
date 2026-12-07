@@ -56,7 +56,7 @@ subprojects {
     apply(plugin = "com.lagradost.cloudstream3.gradle")
 
     cloudstream {
-        setRepo(System.getenv("GITHUB_REPOSITORY") ?: "https://github.com/phisher98/CXXX")
+        setRepo(System.getenv("GITHUB_REPOSITORY") ?: "https://github.com/deep12323/adult")
         authors = listOf("Phisher98")
     }
 
