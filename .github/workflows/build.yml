@@ -51,8 +51,17 @@ jobs:
           chmod +x gradlew
           ./gradlew make makePluginsJson
           cp **/build/*.cs3 $GITHUB_WORKSPACE/builds
-          sed -i "s|https://raw.githubusercontent.com/$GITHUB_REPOSITORY/builds/|https://cdn.jsdelivr.net/gh/$GITHUB_REPOSITORY@builds/|g" build/plugins.json
-          cp build/plugins.json $GITHUB_WORKSPACE/builds
+
+      - name: Push builds
+        run: |
+          cd $GITHUB_WORKSPACE/builds
+          git config --local user.email "actions@github.com"
+          git config --local user.name "GitHub Actions"
+          git add -A
+          git commit --amend --allow-empty -m "Build $GITHUB_SHA (artifacts)"
+          CS3_SHA=$(git rev-parse HEAD)
+
+          sed "s|https://raw.githubusercontent.com/$GITHUB_REPOSITORY/builds/|https://cdn.jsdelivr.net/gh/$GITHUB_REPOSITORY@$CS3_SHA/|g" "$GITHUB_WORKSPACE/src/build/plugins.json" > "$GITHUB_WORKSPACE/builds/plugins.json"
           echo '{' > "$GITHUB_WORKSPACE/builds/adult.json"
           echo '  "name": "adult",' >> "$GITHUB_WORKSPACE/builds/adult.json"
           echo '  "description": "adult Repository",' >> "$GITHUB_WORKSPACE/builds/adult.json"
@@ -63,20 +72,15 @@ jobs:
           echo '}' >> "$GITHUB_WORKSPACE/builds/adult.json"
           cp "$GITHUB_WORKSPACE/builds/adult.json" "$GITHUB_WORKSPACE/builds/repo.json"
 
-      - name: Push builds
-        run: |
-          cd $GITHUB_WORKSPACE/builds
-          git config --local user.email "actions@github.com"
-          git config --local user.name "GitHub Actions"
-          git add .
-          git commit --amend -m "Build $GITHUB_SHA" || exit 0   # do not error if nothing to commit
+          git add plugins.json adult.json repo.json
+          git commit -m "Update manifests for $GITHUB_SHA"
           git push --force
 
       - name: Purge jsDelivr CDN cache
         run: |
-          for f in "$GITHUB_WORKSPACE/builds/repo.json" "$GITHUB_WORKSPACE/builds/adult.json" "$GITHUB_WORKSPACE/builds/plugins.json" "$GITHUB_WORKSPACE/builds/"*.cs3; do
-            [ -e "$f" ] || continue
-            curl -fsS "https://purge.jsdelivr.net/gh/$GITHUB_REPOSITORY@builds/$(basename "$f")" > /dev/null || true
+          sleep 5
+          for f in repo.json adult.json plugins.json; do
+            curl -fsS "https://purge.jsdelivr.net/gh/$GITHUB_REPOSITORY@builds/$f" > /dev/null || true
           done
 
 
