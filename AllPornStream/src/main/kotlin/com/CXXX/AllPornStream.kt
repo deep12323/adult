@@ -295,9 +295,9 @@ class AllPornStream : MainAPI() {
     ): HomePageResponse {
         val cleanQuery = if (request.data.startsWith("?")) request.data.substring(1) else request.data
         val url = if (cleanQuery.isBlank()) {
-            "$mainUrl/?page=$page"
+            "$mainUrl/posts?page=$page"
         } else {
-            "$mainUrl/?$cleanQuery&page=$page"
+            "$mainUrl/posts?$cleanQuery&page=$page"
         }
         val doc = app.get(url).document
 
@@ -349,7 +349,7 @@ class AllPornStream : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val searchResponse = mutableListOf<SearchResponse>()
         for (page in 1..3) {
-            val doc = app.get("$mainUrl/?search=${query.encodeUri()}&page=$page").document
+            val doc = app.get("$mainUrl/posts?search=${query.encodeUri()}&page=$page").document
             val json = doc.select("script[type=application/ld+json]")
                 .firstOrNull { it.data().contains("ItemList") }
                 ?.data() ?: break

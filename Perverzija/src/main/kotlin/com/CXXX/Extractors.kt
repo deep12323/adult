@@ -102,6 +102,7 @@ open class Xtremestream : ExtractorApi() {
             var currentQuality: Int? = null
             var pendingStream = false
             var emitted = false
+            val emittedQualities = mutableSetOf<Int>()
 
             for (line in masterRes.lines()) {
                 val trimmed = line.trim()
@@ -119,9 +120,21 @@ open class Xtremestream : ExtractorApi() {
                     val label = if (qualityVal != Qualities.Unknown.value) "$name ${qualityVal}p" else "$name Stream"
 
                     emitM3u8Link(label, streamUrl, qualityVal, playerUrl, playerHeaders, callback)
+                    emittedQualities.add(qualityVal)
                     emitted = true
                     currentQuality = null
                     pendingStream = false
+                }
+            }
+
+            if (emitted && 2160 !in emittedQualities) {
+                // castmaster caps its variant list at 1080p even when a 2160p (4K) stream exists on castmedia
+                val url2160 = "$apiBase&vt=$encodedVt&ct=$encodedCt&op=castmedia&q=2160"
+                runCatching {
+                    val resp2160 = app.get(url2160, headers = playerHeaders)
+                    if (resp2160.isSuccessful && resp2160.text.contains("#EXTM3U")) {
+                        emitM3u8Link("$name 2160p", url2160, 2160, playerUrl, playerHeaders, callback)
+                    }
                 }
             }
 
