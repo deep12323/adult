@@ -138,6 +138,46 @@ class CornHubProvider : MainAPI() {
         "Accept-Language" to "en-US,en;q=0.9"
     )
 
+    private suspend fun fetchPagePreferringFastly(url: String, maxAttempts: Int = 3): Pair<String, Document> {
+        var bestResponse = app.get(url, headers = defaultHeaders, cookies = cookies)
+        var bestHtml = bestResponse.text
+        var bestCdn77Count = countOccurrences(bestHtml, "pix-cdn77.phncdn.com")
+        var bestFastlyCount = countOccurrences(bestHtml, "pix-fl.phncdn.com")
+
+        // Pornhub randomly serves pix-cdn77.phncdn.com (blocked/timing out on some ISPs) vs pix-fl.phncdn.com;
+        // retry when cdn77 dominates so cards/posters resolve from working Fastly/ei CDNs.
+        if (bestCdn77Count <= bestFastlyCount) {
+            return bestResponse.url to bestResponse.document
+        }
+
+        for (attempt in 2..maxAttempts) {
+            val candidate = runCatching { app.get(url, headers = defaultHeaders, cookies = cookies) }.getOrNull() ?: continue
+            val html = candidate.text
+            val cdn77Count = countOccurrences(html, "pix-cdn77.phncdn.com")
+            val fastlyCount = countOccurrences(html, "pix-fl.phncdn.com")
+            if (cdn77Count < bestCdn77Count || (cdn77Count == bestCdn77Count && fastlyCount > bestFastlyCount)) {
+                bestResponse = candidate
+                bestHtml = html
+                bestCdn77Count = cdn77Count
+                bestFastlyCount = fastlyCount
+            }
+            if (bestCdn77Count <= bestFastlyCount) break
+        }
+        return bestResponse.url to bestResponse.document
+    }
+
+    private fun countOccurrences(text: String, needle: String): Int {
+        var count = 0
+        var index = 0
+        while (true) {
+            val found = text.indexOf(needle, index)
+            if (found < 0) break
+            count++
+            index = found + needle.length
+        }
+        return count
+    }
+
     private fun extractOrigin(url: String): String {
         return try {
             val uri = URI(url)
@@ -178,7 +218,7 @@ class CornHubProvider : MainAPI() {
             ?: selectFirst("div.phimage a")?.attr("title")?.trim()?.takeIf { it.isNotBlank() }
             ?: return null
 
-        val img = fetchImgUrl(selectFirst("img"))
+        val img = fetchImgUrl(selectFirst("div.phimage img, img"))
         val badgeQuality = parseSearchQuality(this)
 
         return newMovieSearchResponse(
@@ -209,9 +249,9 @@ class CornHubProvider : MainAPI() {
         } else {
             categoryData
         }
-        val response = app.get(pagedLink, headers = defaultHeaders, cookies = cookies)
-        val baseOrigin = extractOrigin(response.url)
-        val home = parseVideoList(response.document, baseOrigin)
+        val (resolvedUrl, document) = fetchPagePreferringFastly(pagedLink)
+        val baseOrigin = extractOrigin(resolvedUrl)
+        val home = parseVideoList(document, baseOrigin)
         if (home.isEmpty()) {
             throw ErrorLoadingException("No homepage data found!")
         }
@@ -228,8 +268,8 @@ class CornHubProvider : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val url = "$mainUrl/video/search?search=$encoded"
-        val response = app.get(url, headers = defaultHeaders, cookies = cookies)
-        return parseVideoList(response.document, extractOrigin(response.url))
+        val (resolvedUrl, document) = fetchPagePreferringFastly(url)
+        return parseVideoList(document, extractOrigin(resolvedUrl))
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
@@ -239,9 +279,9 @@ class CornHubProvider : MainAPI() {
         } else {
             "$mainUrl/video/search?search=$encoded"
         }
-        val response = app.get(url, headers = defaultHeaders, cookies = cookies)
-        val results = parseVideoList(response.document, extractOrigin(response.url))
-        val hasNext = results.isNotEmpty() && response.document.selectFirst("li.page_next a") != null
+        val (resolvedUrl, document) = fetchPagePreferringFastly(url)
+        val results = parseVideoList(document, extractOrigin(resolvedUrl))
+        val hasNext = results.isNotEmpty() && document.selectFirst("li.page_next a") != null
         return newSearchResponseList(results, hasNext)
     }
 
@@ -255,10 +295,19 @@ class CornHubProvider : MainAPI() {
         return total.takeIf { it > 0 }
     }
 
+    private fun extractLdThumbnail(ldObj: JSONObject?): String? {
+        val thumb = ldObj?.opt("thumbnailUrl") ?: return null
+        val raw = when (thumb) {
+            is JSONArray -> thumb.optString(0)
+            is String -> thumb
+            else -> null
+        }?.trim()
+        return raw?.takeIf { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) }
+    }
+
     override suspend fun load(url: String): LoadResponse {
-        val response = app.get(url, headers = defaultHeaders, cookies = cookies)
-        val soup = response.document
-        val baseOrigin = extractOrigin(response.url)
+        val (resolvedUrl, soup) = fetchPagePreferringFastly(url)
+        val baseOrigin = extractOrigin(resolvedUrl)
 
         var ldObj: JSONObject? = null
         for (script in soup.select("script[type=application/ld+json]")) {
@@ -269,14 +318,21 @@ class CornHubProvider : MainAPI() {
             }
         }
 
+        val flashvars = extractFlashvarsJson(soup)
+
         val title = soup.selectFirst(".title span, h1.title")?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: soup.selectFirst("head meta[property=og:title]")?.attr("content")?.trim()
             ?: ldObj?.optString("name")?.trim()
             ?: ""
 
-        val poster = fetchImgUrl(soup.selectFirst("div.video-wrapper .mainPlayerDiv img"))
-            ?: ldObj?.optString("thumbnailUrl")?.takeIf { it.isNotBlank() }
-            ?: soup.selectFirst("head meta[property=og:image]")?.attr("content")?.takeIf { it.isNotBlank() }
+        val posterCandidates = listOfNotNull(
+            flashvars?.optString("image_url")?.trim()?.takeIf { it.isNotBlank() },
+            soup.selectFirst("head meta[property=og:image]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() },
+            extractLdThumbnail(ldObj),
+            fetchImgUrl(soup.selectFirst("div.video-wrapper .mainPlayerDiv img"))
+        )
+        val poster = posterCandidates.firstOrNull { !it.contains("pix-cdn77.phncdn.com") }
+            ?: posterCandidates.firstOrNull()
 
         val description = ldObj?.optString("description")?.trim()?.takeIf { it.isNotBlank() }
             ?: soup.selectFirst("meta[name=description], meta[property=og:description]")?.attr("content")?.trim()
@@ -298,7 +354,6 @@ class CornHubProvider : MainAPI() {
             }
             .distinct()
 
-        val flashvars = extractFlashvarsJson(soup)
         val durationMinutes = parseIsoDurationMinutes(ldObj?.optString("duration"))
             ?: flashvars?.optInt("video_duration", 0)?.takeIf { it > 0 }?.let { (it + 30) / 60 }
 
