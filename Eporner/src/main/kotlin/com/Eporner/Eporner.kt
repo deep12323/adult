@@ -1,11 +1,20 @@
 package com.Eporner
 
-import org.jsoup.nodes.Element
+import android.content.Context
 import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
 import com.lagradost.cloudstream3.utils.*
+import org.json.JSONArray
 import org.json.JSONObject
+import org.jsoup.nodes.Element
 import java.math.BigInteger
 import java.net.URLEncoder
+
+data class CatalogueItem(
+    val name: String,
+    val path: String,
+    val category: String
+)
 
 class Eporner : MainAPI() {
     override var mainUrl              = "https://www.eporner.com"
@@ -17,17 +26,101 @@ class Eporner : MainAPI() {
     override val supportedTypes       = setOf(TvType.NSFW)
     override val vpnStatus            = VPNStatus.MightBeNeeded
 
-    override val mainPage = mainPageOf(
-        "" to "Recent Videos",
-        "best-videos" to "Best Videos",
-        "top-rated" to "Top Rated",
-        "most-viewed" to "Most Viewed",
-        "cat/milf" to "Milf",
-        "cat/japanese" to "Japanese",
-        "cat/desi" to "Desi",
-        "cat/hd-1080p" to "1080 Porn",
-        "cat/4k-porn" to "4K Porn",
-    )
+    companion object {
+        var pluginContext: Context? = null
+        const val PREFS_NAME = "eporner_settings"
+        const val KEY_SELECTED_CATALOGUES = "selected_catalogues"
+
+        val defaultSelectedCatalogues = setOf(
+            "Recent Videos",
+            "Best Videos",
+            "Top Rated",
+            "Most Viewed",
+            "4K Ultra HD",
+            "60 FPS"
+        )
+
+        val allCatalogues = listOf(
+            // Essential (7)
+            CatalogueItem("Recent Videos", "", "Essential"),
+            CatalogueItem("Best Videos", "best-videos", "Essential"),
+            CatalogueItem("Top Rated", "top-rated", "Essential"),
+            CatalogueItem("Most Viewed", "most-viewed", "Essential"),
+            CatalogueItem("4K Ultra HD", "cat/4k-porn", "Essential"),
+            CatalogueItem("1080p HD", "cat/hd-1080p", "Essential"),
+            CatalogueItem("60 FPS", "cat/60fps", "Essential"),
+
+            // Categories (34)
+            CatalogueItem("Amateur", "cat/amateur", "Categories"),
+            CatalogueItem("Anal", "cat/anal", "Categories"),
+            CatalogueItem("Asian", "cat/asian", "Categories"),
+            CatalogueItem("ASMR", "cat/asmr", "Categories"),
+            CatalogueItem("BBW", "cat/bbw", "Categories"),
+            CatalogueItem("BDSM", "cat/bdsm", "Categories"),
+            CatalogueItem("Big Ass", "cat/big-ass", "Categories"),
+            CatalogueItem("Big Dick", "cat/big-dick", "Categories"),
+            CatalogueItem("Big Tits", "cat/big-tits", "Categories"),
+            CatalogueItem("Blonde", "cat/blonde", "Categories"),
+            CatalogueItem("Blowjob", "cat/blowjob", "Categories"),
+            CatalogueItem("Brunette", "cat/brunette", "Categories"),
+            CatalogueItem("Cosplay", "cat/cosplay", "Categories"),
+            CatalogueItem("Creampie", "cat/creampie", "Categories"),
+            CatalogueItem("Cuckold", "cat/cuckold", "Categories"),
+            CatalogueItem("Ebony", "cat/ebony", "Categories"),
+            CatalogueItem("Footjob", "cat/footjob", "Categories"),
+            CatalogueItem("Group Sex", "cat/group-sex", "Categories"),
+            CatalogueItem("Hardcore", "cat/hardcore", "Categories"),
+            CatalogueItem("Homemade", "cat/homemade", "Categories"),
+            CatalogueItem("Interracial", "cat/interracial", "Categories"),
+            CatalogueItem("Latina", "cat/latina", "Categories"),
+            CatalogueItem("Lesbian", "cat/lesbian", "Categories"),
+            CatalogueItem("Massage", "cat/massage", "Categories"),
+            CatalogueItem("Mature", "cat/mature", "Categories"),
+            CatalogueItem("MILF", "cat/milf", "Categories"),
+            CatalogueItem("Orgy", "cat/orgy", "Categories"),
+            CatalogueItem("POV", "cat/pov-porn", "Categories"),
+            CatalogueItem("Pornstar", "cat/pornstar", "Categories"),
+            CatalogueItem("Redhead", "cat/redhead", "Categories"),
+            CatalogueItem("Stepmom", "cat/stepmom", "Categories"),
+            CatalogueItem("Stepsister", "cat/stepsister", "Categories"),
+            CatalogueItem("Teen", "cat/teens", "Categories"),
+            CatalogueItem("Threesome", "cat/threesome", "Categories"),
+            CatalogueItem("VR Porn", "cat/vr-porn", "Categories"),
+        )
+
+        fun getSelectedCatalogues(ctx: Context? = pluginContext): Set<String> {
+            val context = ctx ?: pluginContext ?: return defaultSelectedCatalogues
+            return try {
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.getStringSet(KEY_SELECTED_CATALOGUES, null)?.toSet() ?: defaultSelectedCatalogues
+            } catch (e: Exception) {
+                defaultSelectedCatalogues
+            }
+        }
+
+        fun setSelectedCatalogues(ctx: Context, set: Set<String>) {
+            try {
+                val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                prefs.edit().putStringSet(KEY_SELECTED_CATALOGUES, HashSet(set)).apply()
+            } catch (e: Exception) {
+                e.printStackTrace()
+            }
+        }
+    }
+
+    override val mainPage: List<MainPageData>
+        get() {
+            val selected = getSelectedCatalogues(pluginContext)
+            val filtered = allCatalogues.filter { selected.contains(it.name) }
+            val active = if (filtered.isEmpty()) {
+                allCatalogues.take(1)
+            } else {
+                filtered
+            }
+            return mainPageOf(
+                *active.map { it.path to it.name }.toTypedArray()
+            )
+        }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = when {
@@ -48,6 +141,16 @@ class Eporner : MainAPI() {
         )
     }
 
+    private fun parseSearchQuality(badge: String?): SearchQuality? {
+        val text = badge?.uppercase() ?: return null
+        return when {
+            text.contains("4K") || text.contains("2160") -> SearchQuality.UHD
+            text.contains("1440") || text.contains("1080") || text.contains("720") || text.contains("HD") -> SearchQuality.HD
+            text.contains("480") || text.contains("360") || text.contains("240") -> SearchQuality.SD
+            else -> null
+        }
+    }
+
     private fun Element.toSearchResult(): SearchResponse? {
         val linkElem = this.selectFirst("div.mbcontent a, div.mbunder p.mbtit a, a[href*='/video-']") ?: return null
         val href = fixUrlNull(linkElem.attr("href")) ?: return null
@@ -57,22 +160,31 @@ class Eporner : MainAPI() {
         val title = fixTitle(titleText).trim()
 
         val img = this.selectFirst("img")
-        val posterUrl = fixUrlNull(
-            img?.attr("data-src")?.takeIf { it.isNotBlank() }
-                ?: img?.attr("data-original")?.takeIf { it.isNotBlank() }
-                ?: img?.attr("src")?.takeIf { it.isNotBlank() }
-        )
+        val rawPoster = listOf("data-src", "data-original", "src")
+            .asSequence()
+            .mapNotNull { attr -> img?.attr(attr)?.trim() }
+            .firstOrNull { it.isNotBlank() && !it.startsWith("data:", ignoreCase = true) }
+        val posterUrl = fixUrlNull(rawPoster)
+        val badgeQuality = parseSearchQuality(this.selectFirst("div.mvhdico span")?.text())
 
         return newMovieSearchResponse(title, href, TvType.NSFW) {
             this.posterUrl = posterUrl
+            this.quality = badgeQuality
         }
     }
 
-    private suspend fun apiSearch(query: String, page: Int): List<SearchResponse> {
+    private data class ApiSearchPage(
+        val results: List<SearchResponse>,
+        val hasNext: Boolean
+    )
+
+    private suspend fun apiSearch(query: String, page: Int): ApiSearchPage {
         val encoded = URLEncoder.encode(query.trim(), "UTF-8")
         val url = "$mainUrl/api/v2/video/search?query=$encoded&per_page=30&page=$page&thumbsize=big&gay=0&lq=1&format=json"
         val body = app.get(url, referer = "$mainUrl/").text
-        val videos = JSONObject(body).optJSONArray("videos") ?: return emptyList()
+        val root = JSONObject(body)
+        val totalPages = root.optInt("total_pages", 1)
+        val videos = root.optJSONArray("videos") ?: return ApiSearchPage(emptyList(), false)
 
         val results = mutableListOf<SearchResponse>()
         for (i in 0 until videos.length()) {
@@ -88,7 +200,7 @@ class Eporner : MainAPI() {
                 }
             )
         }
-        return results
+        return ApiSearchPage(results, page < totalPages && results.isNotEmpty())
     }
 
     private suspend fun htmlSearch(query: String, page: Int): List<SearchResponse> {
@@ -101,35 +213,106 @@ class Eporner : MainAPI() {
     override suspend fun search(query: String): List<SearchResponse> {
         val results = mutableListOf<SearchResponse>()
         for (page in 1..2) {
-            val api = runCatching { apiSearch(query, page) }.getOrDefault(emptyList())
-            val pageResults = if (api.isNotEmpty()) api else htmlSearch(query, page)
+            val api = runCatching { apiSearch(query, page) }.getOrNull()
+            val pageResults = if (api != null && api.results.isNotEmpty()) {
+                api.results
+            } else {
+                runCatching { htmlSearch(query, page) }.getOrDefault(emptyList())
+            }
             val newItems = pageResults.filterNot { item -> results.any { it.url == item.url } }
             if (newItems.isEmpty()) break
             results.addAll(newItems)
+            if (api != null && !api.hasNext) break
         }
         return results.distinctBy { it.url }
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
-        val api = runCatching { apiSearch(query, page) }.getOrDefault(emptyList())
-        val results = if (api.isNotEmpty()) api else runCatching { htmlSearch(query, page) }.getOrDefault(emptyList())
-        return newSearchResponseList(results.distinctBy { it.url }, results.isNotEmpty())
+        val api = runCatching { apiSearch(query, page) }.getOrNull()
+        val results: List<SearchResponse>
+        val hasNext: Boolean
+        if (api != null && api.results.isNotEmpty()) {
+            results = api.results
+            hasNext = api.hasNext
+        } else {
+            results = runCatching { htmlSearch(query, page) }.getOrDefault(emptyList())
+            hasNext = results.isNotEmpty()
+        }
+        return newSearchResponseList(results.distinctBy { it.url }, hasNext)
+    }
+
+    private fun parseIsoDurationMinutes(iso: String?): Int? {
+        if (iso.isNullOrBlank()) return null
+        val match = Regex("""PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?""", RegexOption.IGNORE_CASE).find(iso) ?: return null
+        val hours = match.groupValues[1].toIntOrNull() ?: 0
+        val mins = match.groupValues[2].toIntOrNull() ?: 0
+        val secs = match.groupValues[3].toIntOrNull() ?: 0
+        val total = hours * 60 + mins + if (secs >= 30) 1 else 0
+        return total.takeIf { it > 0 }
     }
 
     override suspend fun load(url: String): LoadResponse {
         val document = app.get(url).document
 
-        val title = document.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
-            ?: document.title().substringBefore(" - EPORNER").trim()
-        val poster = fixUrlNull(document.selectFirst("[property='og:image']")?.attr("content"))
-        val description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+        var ldObj: JSONObject? = null
+        for (script in document.select("script[type=application/ld+json]")) {
+            val parsed = runCatching { JSONObject(script.data()) }.getOrNull() ?: continue
+            if (parsed.optString("@type") == "VideoObject") {
+                ldObj = parsed
+                break
+            }
+        }
 
-        val tags = document.select("div.video-tags a, a[href*='/cat/']")
+        val h1Clean = document.selectFirst("div.video-info h1, h1")?.clone()?.apply {
+            select("span").remove()
+        }?.text()?.trim()?.takeIf { it.isNotBlank() }
+
+        val title = h1Clean
+            ?: document.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+            ?: document.title().substringBefore(" - EPORNER").trim()
+
+        val ldThumbs = ldObj?.optJSONArray("thumbnailUrl")
+        val poster = fixUrlNull(
+            document.selectFirst("meta[property=og:image]")?.attr("content")?.takeIf { it.isNotBlank() }
+                ?: ldThumbs?.optString(0)?.takeIf { it.isNotBlank() }
+                ?: ldObj?.optString("image")?.takeIf { it.isNotBlank() }
+        )
+
+        val description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: ldObj?.optString("description")?.trim()?.takeIf { it.isNotBlank() }
+
+        // Scope tags strictly to the video's own tag box so global nav/sidebar categories aren't included
+        val tags = document.select("div#video-info-tags li.vit-category a, div#video-info-tags li.vit-tag a")
             .map { it.text().trim() }
             .filter { it.isNotBlank() }
             .distinct()
 
-        val recommendations = document.select("div.mb")
+        val actors = document.select("div#video-info-tags li.vit-pornstar a")
+            .map { it.text().trim() }
+            .filter { it.isNotBlank() }
+            .ifEmpty {
+                val actorArr = ldObj?.opt("actor")
+                when (actorArr) {
+                    is JSONArray -> (0 until actorArr.length())
+                        .mapNotNull { actorArr.optJSONObject(it)?.optString("name")?.trim() }
+                        .filter { it.isNotBlank() }
+                    is JSONObject -> listOfNotNull(actorArr.optString("name").trim().takeIf { it.isNotBlank() })
+                    else -> emptyList()
+                }
+            }
+            .distinct()
+
+        val durationMinutes = parseIsoDurationMinutes(ldObj?.optString("duration"))
+            ?: Regex("""(\d+)\s*min""", RegexOption.IGNORE_CASE)
+                .find(document.selectFirst("span.vid-length")?.text() ?: "")
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+        val ratingOutOf100 = ldObj?.optJSONObject("aggregateRating")?.optString("ratingValue")?.toFloatOrNull()
+        val year = ldObj?.optString("uploadDate")?.take(4)?.toIntOrNull()
+
+        val recommendations = document.select("div#relateddiv div.mb")
+            .ifEmpty { document.select("div.mb") }
             .mapNotNull { it.toSearchResult() }
             .distinctBy { it.url }
             .filter { it.url != url }
@@ -138,6 +321,14 @@ class Eporner : MainAPI() {
             this.posterUrl = poster
             this.plot = description
             this.tags = tags
+            this.duration = durationMinutes
+            this.year = year
+            if (ratingOutOf100 != null) {
+                this.score = Score.from10((ratingOutOf100 / 10f).toString())
+            }
+            if (actors.isNotEmpty()) {
+                addActors(actors)
+            }
             this.recommendations = recommendations
         }
     }
@@ -150,38 +341,72 @@ class Eporner : MainAPI() {
     ): Boolean {
         return runCatching {
             val doc = app.get(data).text
-            val vid = Regex("""EP\.video\.player\.vid\s*=\s*'([^']+)'""").find(doc)?.groupValues?.getOrNull(1)
+            val vid = Regex("""EP\.video\.player\.vid\s*=\s*['"]([^'"]+)['"]""").find(doc)?.groupValues?.getOrNull(1)
                 ?: Regex("""/video-([a-zA-Z0-9]+)/""").find(data)?.groupValues?.getOrNull(1)
                 ?: return false
-            val hash = Regex("""EP\.video\.player\.hash\s*=\s*'([^']+)'""").find(doc)?.groupValues?.getOrNull(1)
+            val hash = Regex("""EP\.video\.player\.hash\s*=\s*['"]([^'"]+)['"]""").find(doc)?.groupValues?.getOrNull(1)
                 ?: return false
 
             val encodedHash = base36(hash)
-            val url = "https://www.eporner.com/xhr/video/$vid?hash=$encodedHash"
-            val json = app.get(url, referer = "$mainUrl/").text
+            val xhrUrl = "$mainUrl/xhr/video/$vid?hash=$encodedHash"
+            val json = app.get(xhrUrl, referer = "$mainUrl/").text
             val jsonObject = JSONObject(json)
             val sources = jsonObject.optJSONObject("sources") ?: return false
-            val mp4Sources = sources.optJSONObject("mp4") ?: return false
-            val qualities = mp4Sources.keys()
-            while (qualities.hasNext()) {
-                val quality = qualities.next() as String
-                val sourceObject = mp4Sources.optJSONObject(quality) ?: continue
-                val src = sourceObject.optString("src")
-                if (src.isBlank()) continue
-                val labelShort = sourceObject.optString("labelShort")
-                callback.invoke(
-                    newExtractorLink(
-                        source = name,
-                        name = if (labelShort.isNotBlank()) "$name $labelShort" else name,
-                        url = src,
-                        type = INFER_TYPE
-                    ) {
-                        this.referer = "$mainUrl/"
-                        this.quality = getIndexQuality(labelShort)
-                    }
-                )
+
+            var found = false
+
+            val mp4Sources = sources.optJSONObject("mp4")
+            if (mp4Sources != null) {
+                val qualities = mp4Sources.keys()
+                while (qualities.hasNext()) {
+                    val qualityKey = qualities.next()
+                    val sourceObject = mp4Sources.optJSONObject(qualityKey) ?: continue
+                    val src = sourceObject.optString("src")
+                    if (src.isBlank()) continue
+                    val labelShort = sourceObject.optString("labelShort").trim()
+                    val fpsSuffix = if (qualityKey.contains("60fps", ignoreCase = true)) " 60fps" else ""
+                    val linkLabel = if (labelShort.isNotBlank()) "$name $labelShort$fpsSuffix" else "$name $qualityKey"
+                    val qualityVal = getIndexQuality(labelShort.ifBlank { qualityKey })
+
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = linkLabel,
+                            url = src,
+                            type = ExtractorLinkType.VIDEO
+                        ) {
+                            this.referer = "$mainUrl/"
+                            this.quality = qualityVal
+                        }
+                    )
+                    found = true
+                }
             }
-            true
+
+            val hlsSources = sources.optJSONObject("hls")
+            if (hlsSources != null) {
+                val hlsKeys = hlsSources.keys()
+                while (hlsKeys.hasNext()) {
+                    val key = hlsKeys.next()
+                    val sourceObject = hlsSources.optJSONObject(key) ?: continue
+                    val src = sourceObject.optString("src")
+                    if (src.isBlank()) continue
+                    callback.invoke(
+                        newExtractorLink(
+                            source = name,
+                            name = "$name HLS",
+                            url = src,
+                            type = ExtractorLinkType.M3U8
+                        ) {
+                            this.referer = "$mainUrl/"
+                            this.quality = Qualities.Unknown.value
+                        }
+                    )
+                    found = true
+                }
+            }
+
+            found
         }.getOrDefault(false)
     }
 
@@ -198,7 +423,7 @@ class Eporner : MainAPI() {
     }
 
     private fun getIndexQuality(str: String?): Int {
-        return Regex("(\\d{3,4})[pP]").find(str ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
+        return Regex("""(\d{3,4})[pP]""").find(str ?: "")?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: Qualities.Unknown.value
     }
 }
