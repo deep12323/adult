@@ -19,7 +19,7 @@ data class CatalogueItem(
 
 class CornHubProvider : MainAPI() {
     private val globalTvType = TvType.NSFW
-    override var mainUrl              = "https://www.pornhub.com"
+    override var mainUrl              = "https://www.pornhub.org"
     override var name                 = "CornHub"
     override val hasMainPage          = true
     override var lang                 = "en"
