@@ -1,0 +1,8 @@
+{
+  "name": "adult",
+  "description": "adult Repository",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://cdn.jsdelivr.net/gh/deep12323/adult@builds/plugins.json"
+  ]
+}
