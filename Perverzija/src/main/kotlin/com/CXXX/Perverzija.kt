@@ -22,8 +22,13 @@ import com.lagradost.cloudstream3.newSearchResponseList
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 
 data class CatalogueItem(
     val name: String,
@@ -41,10 +46,22 @@ class Perverzija : MainAPI() {
 
     private val cfInterceptor = CloudflareKiller()
 
+    private data class CachedPage(
+        val document: Document,
+        val finalUrl: String,
+        val timestamp: Long
+    )
+
+    private val pageCache = ConcurrentHashMap<String, CachedPage>()
+
     companion object {
         var pluginContext: Context? = null
         const val PREFS_NAME = "perverzija_settings"
         const val KEY_SELECTED_CATALOGUES = "selected_catalogues"
+
+        // Short-lived cache so returning to the home screen, opening a video and
+        // then resolving its links never re-downloads the same page.
+        private const val PAGE_CACHE_TTL_MS = 5 * 60 * 1000L
 
         val defaultSelectedCatalogues = setOf(
             "Home",
@@ -57,7 +74,9 @@ class Perverzija : MainAPI() {
         val allCatalogues = listOf(
             // Essential (7)
             CatalogueItem("Home", "/page/%d/", "Essential"),
-            CatalogueItem("Featured", "/featured-scenes/page/%d/?orderby=date", "Essential"),
+            // Default date ordering; avoids the Cloudflare-challenged
+            // "/page/N/?orderby=date" URL while returning the same items.
+            CatalogueItem("Featured", "/featured-scenes/page/%d/", "Essential"),
             CatalogueItem("Most Popular", "/studio/page/%d/?orderby=view", "Essential"),
             CatalogueItem("Top Rated", "/featured-scenes/page/%d/?orderby=rating", "Essential"),
             CatalogueItem("Most Liked", "/featured-scenes/page/%d/?orderby=likes", "Essential"),
@@ -216,6 +235,37 @@ class Perverzija : MainAPI() {
         }
     }
 
+    private fun getCachedPage(key: String): CachedPage? {
+        val cached = pageCache[key] ?: return null
+        if (System.currentTimeMillis() - cached.timestamp > PAGE_CACHE_TTL_MS) {
+            pageCache.remove(key)
+            return null
+        }
+        return cached
+    }
+
+    private fun cachePage(key: String, page: CachedPage) {
+        if (pageCache.size >= 32) pageCache.clear()
+        pageCache[key] = page
+    }
+
+    /**
+     * WordPress answers "/path/page/1/" (and "/page/1/" for the home listing)
+     * with a 301 to the base path, so every first page used to cost two round
+     * trips. The same "/page/1/" prefix combined with a query string is also
+     * what trips Cloudflare's challenge on the ordered catalogues, e.g.
+     * "/studio/page/1/?orderby=view" is a 403 while "/studio/?orderby=view"
+     * is a plain 200.
+     */
+    private fun normalizePageUrl(url: String): String = url.replace("/page/1/", "/")
+
+    private suspend fun fetchPage(url: String, timeout: Long = 30L): CachedPage {
+        getCachedPage(url)?.let { return it }
+        val response = app.get(url, interceptor = cfInterceptor, timeout = timeout)
+        return CachedPage(response.document, response.url, System.currentTimeMillis())
+            .also { cachePage(url, it) }
+    }
+
     override val mainPage: List<MainPageData>
         get() {
             val selected = getSelectedCatalogues(pluginContext)
@@ -234,7 +284,8 @@ class Perverzija : MainAPI() {
         page: Int,
         request: MainPageRequest
     ): HomePageResponse {
-        val document = app.get(request.data.format(page), interceptor = cfInterceptor, timeout = 100L).document
+        val url = normalizePageUrl(request.data.format(page))
+        val document = fetchPage(url).document
         val home = document.select("div.row div div.post").mapNotNull {
             it.toSearchResult()
         }
@@ -242,7 +293,7 @@ class Perverzija : MainAPI() {
         return newHomePageResponse(
             list = HomePageList(
                 name = request.name, list = home, isHorizontalImages = true
-            ), hasNext = true
+            ), hasNext = home.isNotEmpty()
         )
     }
 
@@ -269,23 +320,26 @@ class Perverzija : MainAPI() {
     }
 
     override suspend fun search(query: String, page: Int): SearchResponseList? {
+        // Page 1 lives at the base path, and "/page/1/?s=...&orderby=date" is a
+        // Cloudflare challenge, so it is built without either.
         val url = if (query.contains(" ")) {
-        "$mainUrl/page/$page/?s=${query.replace(" ", "+")}&orderby=date"
+            val terms = query.replace(" ", "+")
+            if (page <= 1) "$mainUrl/?s=$terms" else "$mainUrl/page/$page/?s=$terms"
         } else {
-            "$mainUrl/tag/$query/page/$page/"
+            if (page <= 1) "$mainUrl/tag/$query/" else "$mainUrl/tag/$query/page/$page/"
         }
 
-        val results = app.get(url, interceptor = cfInterceptor).document
+        val results = fetchPage(url).document
             .select("div.row div div.post").mapNotNull {
                 it.toSearchResult()
         }.distinctBy { it.url }
 
-        val hasNext = if (results.isEmpty()) false else true
+        val hasNext = results.isNotEmpty()
         return newSearchResponseList(results, hasNext)
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val document = app.get(url, interceptor = cfInterceptor).document
+        val document = fetchPage(url).document
 
         val poster = document.select("div#featured-img-id img").attr("src")
         val title = document.select("div.title-info h1.light-title.entry-title").text()
@@ -317,9 +371,11 @@ class Perverzija : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val response = app.get(data, interceptor = cfInterceptor)
-        val pageUrl = response.url
-        val document = response.document
+        // Reuses the document already downloaded by load(), so opening a video
+        // and resolving its links no longer downloads the post page twice.
+        val page = fetchPage(data)
+        val pageUrl = page.finalUrl
+        val document = page.document
 
         val iframes = document.select("div#player-embed iframe, iframe")
             .mapNotNull { el ->
@@ -335,21 +391,31 @@ class Perverzija : MainAPI() {
             }
             .distinct()
 
-        var found = false
-        val trackedCallback: (ExtractorLink) -> Unit = { link ->
-            found = true
-            callback(link)
+        // Callbacks are invoked from parallel coroutines, so links are collected
+        // first and delivered once the player iframes have all been resolved.
+        val foundLinks = Collections.synchronizedList(mutableListOf<ExtractorLink>())
+        val foundSubtitles = Collections.synchronizedList(mutableListOf<SubtitleFile>())
+        val linkCallback: (ExtractorLink) -> Unit = { foundLinks.add(it) }
+        val subtitle: (SubtitleFile) -> Unit = { foundSubtitles.add(it) }
+
+        coroutineScope {
+            iframes.map { iframeUrl ->
+                async {
+                    // One broken embed must not discard links found by the others.
+                    runCatching {
+                        val cleanUrl = fixUrl(iframeUrl)
+                        if (cleanUrl.contains("xtremestream") || cleanUrl.contains("player/index.php")) {
+                            Xtremestream().getUrl(cleanUrl, pageUrl, subtitle, linkCallback)
+                        } else {
+                            loadExtractor(cleanUrl, pageUrl, subtitle, linkCallback)
+                        }
+                    }
+                }
+            }.awaitAll()
         }
 
-        for (iframeUrl in iframes) {
-            val cleanUrl = fixUrl(iframeUrl)
-            if (cleanUrl.contains("xtremestream") || cleanUrl.contains("player/index.php")) {
-                Xtremestream().getUrl(cleanUrl, pageUrl, subtitleCallback, trackedCallback)
-            } else if (loadExtractor(cleanUrl, pageUrl, subtitleCallback, trackedCallback)) {
-                found = true
-            }
-        }
-
-        return found
+        foundSubtitles.forEach(subtitleCallback)
+        foundLinks.sortedByDescending { it.quality }.forEach(callback)
+        return foundLinks.isNotEmpty()
     }
 }
